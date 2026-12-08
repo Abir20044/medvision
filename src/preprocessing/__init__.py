@@ -1,2 +1,2 @@
 from .contrast import to_uint8, linear_stretch, gamma_correction, histogram_equalization, clahe, denoise, enhance, contrast_metrics, CONTRAST_METHODS
-from .segmentation import otsu_mask, adaptive_mask, kmeans_mask, postprocess, segment_lungs, apply_mask, dice, iou, overlay, SEGMENTATION_METHODS
+from .segmentation import otsu_mask, adaptive_mask, kmeans_mask, postprocess, postprocess_anatomical, segment_lungs, apply_mask, dice, iou, overlay, rle_decode, chexmask_lungs, SEGMENTATION_METHODS
