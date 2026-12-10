@@ -30,7 +30,8 @@ def kmeans_mask(img, k=3, blur=5, seed=0):
     order = np.argsort(centers.ravel())
     for j in range(1, k):
         mask = np.isin(labels, order[:j]).astype(np.uint8)
-        if postprocess_anatomical(mask).sum() >= 0.05 * mask.size:
+        opened = cv2.morphologyEx(mask, cv2.MORPH_OPEN, _kernel(5))
+        if clear_border(opened.astype(bool)).sum() >= 0.05 * mask.size:
             return mask
     return (labels == order[0]).astype(np.uint8)
 
@@ -63,84 +64,12 @@ def postprocess(mask, open_size=5, close_size=11, n_components=2, min_area_ratio
     return ndi.binary_fill_holes(lungs).astype(np.uint8)
 
 
-def _touches(stats, i, shape, sides):
-    x, y, w, h = stats[i, :4]
-    H, W = shape
-    hits = {"top": y == 0, "bottom": y + h >= H, "left": x == 0, "right": x + w >= W}
-    return any(hits[s] for s in sides)
-
-
-def _split_merged(comp):
-    H, W = comp.shape
-    a, b = int(0.3 * W), int(0.7 * W)
-    cols = comp[:, a:b].sum(axis=0)
-    if cols.size == 0:
-        return comp
-    cut = a + int(np.argmin(cols))
-    out = comp.copy()
-    out[:, max(cut - 2, 0):cut + 3] = 0
-    return out
-
-
-def _pick_lungs(mask, min_area_ratio=0.01, max_area_ratio=0.35):
-    H, W = mask.shape
-    total = H * W
-    n, labels, stats, cents = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
-    best = {"left": (0, None), "right": (0, None)}
-    for i in range(1, n):
-        area = stats[i, cv2.CC_STAT_AREA]
-        if area < min_area_ratio * total:
-            continue
-        comp = (labels == i).astype(np.uint8)
-        x, y, w, h = stats[i, :4]
-        if w > 0.5 * W and not _touches(stats, i, (H, W), ("left", "right", "bottom")):
-            sub_mask = _split_merged(comp)
-            if sub_mask.sum() < comp.sum() and cv2.connectedComponents(sub_mask)[0] - 1 >= 2:
-                for side, (a, c) in _pick_lungs(sub_mask, min_area_ratio, max_area_ratio).items():
-                    if c is not None and a > best[side][0]:
-                        best[side] = (a, c)
-                continue
-        if area > max_area_ratio * total:
-            continue
-        if _touches(stats, i, (H, W), ("left", "right", "bottom")):
-            continue
-        cx, cy = cents[i]
-        if abs(cx - W / 2) < 0.08 * W or not (0.15 * H <= cy <= 0.8 * H):
-            continue
-        side = "left" if cx < W / 2 else "right"
-        if area > best[side][0]:
-            best[side] = (area, comp)
-    return best
-
-
-def postprocess_anatomical(mask, open_sizes=(5, 9, 15), close_size=11, min_area_ratio=0.01, max_area_ratio=0.35):
-    mask = (np.asarray(mask) > 0).astype(np.uint8)
-    chosen = None
-    for k in open_sizes:
-        opened = cv2.morphologyEx(mask, cv2.MORPH_OPEN, _kernel(k))
-        best = _pick_lungs(opened, min_area_ratio, max_area_ratio)
-        found = [c for _, c in best.values() if c is not None]
-        if chosen is None or len(found) > len(chosen):
-            chosen = found
-        if len(found) == 2:
-            break
-    out = np.zeros_like(mask)
-    for comp in chosen:
-        comp = cv2.morphologyEx(comp, cv2.MORPH_CLOSE, _kernel(close_size))
-        out |= ndi.binary_fill_holes(comp).astype(np.uint8)
-    return out
-
-
-def segment_lungs(img, method="otsu", enhance_first=True, post="anatomical", **kwargs):
+def segment_lungs(img, method="otsu", enhance_first=True, post=True, **kwargs):
     img = to_uint8(img)
     if enhance_first:
         img = clahe(img)
     mask = SEGMENTATION_METHODS[method](img, **kwargs)
-    if post == "anatomical":
-        return postprocess_anatomical(mask)
-    if post == "simple":
-        return postprocess(mask)
-    return mask
+    return postprocess(mask) if post else mask
 
 
 def apply_mask(img, mask, dilate=7):
@@ -171,26 +100,3 @@ def overlay(img, mask, color=(255, 60, 60), alpha=0.35):
     contours, _ = cv2.findContours(m.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
     cv2.drawContours(out, contours, -1, color, 1)
     return out
-
-
-def rle_decode(rle, height, width):
-    mask = np.zeros(height * width, dtype=np.uint8)
-    if isinstance(rle, str) and rle.strip():
-        runs = np.asarray(rle.split(), dtype=np.int64)
-        for start, length in zip(runs[0::2] - 1, runs[1::2]):
-            mask[start:start + length] = 1
-    return mask.reshape(height, width)
-
-
-def chexmask_lungs(left_rle, right_rle, height, width, size=None):
-    left = rle_decode(left_rle, height, width)
-    right = rle_decode(right_rle, height, width)
-    if left.any() and right.any():
-        ly, lx = np.argwhere(left).mean(axis=0)
-        ry, rx = np.argwhere(right).mean(axis=0)
-        if abs(ly - ry) > abs(lx - rx):
-            left, right = left.T, right.T
-    mask = (left | right).astype(np.uint8)
-    if size:
-        mask = cv2.resize(mask, (size, size), interpolation=cv2.INTER_NEAREST)
-    return mask
