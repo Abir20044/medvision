@@ -55,10 +55,20 @@ class ModelInfo(BaseModel):
     thresholds_from_validation: bool
 
 
+FeedbackStatus = Literal["valide", "corrige"]
+
+
+class FeedbackIn(BaseModel):
+    status: FeedbackStatus
+    labels: list[str] = Field(default_factory=list)
+    comment: str = Field(default="", max_length=2000)
+
+
 class AnalysisOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
     user_id: int
+    user_name: str = ""
     created_at: datetime
     filename: str
     mode: str

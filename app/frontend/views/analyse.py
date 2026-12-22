@@ -9,7 +9,7 @@ except api.ApiError as e:
     ui.handle_api_error(e)
 
 default_model = next((m for m in models if m["default"]), models[0] if models else None)
-ui.header("Analyse d'une radiographie", "Détection de 14 pathologies thoraciques par deep learning",
+ui.header("Analyse d'une radiographie", "Deep learning : 14 pathologies · Approche classique : anomalie oui / non",
           f"Modèle par défaut : {default_model['label']}" if default_model else "")
 
 if not models:
@@ -37,3 +37,7 @@ if "last_analysis" in st.session_state:
     analysis, data = st.session_state["last_analysis"]
     st.write("")
     ui.show_results(analysis, data)
+    updated = ui.feedback_form(analysis)
+    if updated is not analysis:
+        st.session_state["last_analysis"] = (updated, data)
+        st.rerun()

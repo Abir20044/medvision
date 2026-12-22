@@ -70,3 +70,26 @@ def analyses(limit=50, offset=0, all_users=False):
 
 def analysis_image(analysis_id):
     return _request("GET", f"/analyses/{analysis_id}/image").content
+
+
+def analysis(analysis_id):
+    return _request("GET", f"/analyses/{analysis_id}").json()
+
+
+def search_analyses(limit=200, all_users=False, q=None, model_run=None, feedback=None):
+    params = {"limit": limit, "all_users": all_users}
+    params.update({k: v for k, v in {"q": q, "model_run": model_run, "feedback": feedback}.items() if v})
+    return _request("GET", "/analyses", params=params).json()
+
+
+def send_feedback(analysis_id, status, labels, comment):
+    return _request("POST", f"/analyses/{analysis_id}/feedback",
+                    json={"status": status, "labels": labels, "comment": comment}).json()
+
+
+def gradcam(analysis_id, label):
+    return _request("GET", f"/analyses/{analysis_id}/gradcam", params={"label": label}).content
+
+
+def mask(analysis_id):
+    return _request("GET", f"/analyses/{analysis_id}/mask").content

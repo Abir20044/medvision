@@ -99,6 +99,16 @@ def logout(message=None):
     st.rerun()
 
 
+COLUMNS = ["Pathologie", "label", "Probabilité", "Seuil dépistage", "Seuil confirmation", "Suspicion"]
+FEATURE_NAMES = {
+    "forme_surface": "Surface pulmonaire segmentée", "intensite_moyenne": "Intensité moyenne",
+    "intensite_ecart_type": "Écart-type d'intensité", "intensite_entropie": "Entropie d'intensité",
+    "asymetrie_moyenne": "Asymétrie gauche / droite", "glcm_contrast_d1": "Contraste (GLCM)",
+    "glcm_homogeneity_d1": "Homogénéité (GLCM)", "glcm_correlation_d1": "Corrélation (GLCM)",
+    "lbp_p8r1_9": "Motifs non uniformes (LBP)",
+}
+
+
 def predictions_frame(results):
     rows = []
     for r in results["predictions"]:
@@ -106,7 +116,7 @@ def predictions_frame(results):
         rows.append({"Pathologie": fr(r["label"]), "label": r["label"], "Probabilité": r["probability"],
                      "Seuil dépistage": r["threshold"], "Seuil confirmation": r.get("threshold_confirmation", r["threshold"]),
                      "Suspicion": level})
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows, columns=COLUMNS)
 
 
 def kpis(df):
@@ -147,22 +157,114 @@ def probability_chart(df):
                             labelFontSize=12, labelLimit=180))
 
 
+@st.cache_data(show_spinner=False, max_entries=200)
+def _gradcam(token, analysis_id, label):
+    return api.gradcam(analysis_id, label)
+
+
+def gradcam_view(analysis, df):
+    order = df.sort_values("Probabilité", ascending=False)
+    label = st.selectbox("Pathologie à expliquer", order["label"].tolist(), format_func=fr,
+                         key=f"cam_label_{analysis['id']}")
+    try:
+        with st.spinner("Calcul de la carte..."):
+            image = _gradcam(st.session_state.get("token"), analysis["id"], label)
+    except api.ApiError as e:
+        handle_api_error(e)
+    st.image(image, width="stretch")
+    proba = float(order.set_index("label").loc[label, "Probabilité"])
+    st.markdown(f'<div class="mv-note">Zones rouges : régions qui ont le plus augmenté la probabilité de '
+                f'« {html.escape(fr(label))} » ({proba:.0%}). Cercle blanc : point le plus influent. '
+                'Une carte montre où le modèle a regardé, pas où se trouve forcément la lésion.</div>',
+                unsafe_allow_html=True)
+
+
+@st.cache_data(show_spinner=False, max_entries=200)
+def _mask(token, analysis_id):
+    return api.mask(analysis_id)
+
+
+def meta_block(analysis):
+    created = analysis["created_at"]
+    try:
+        created = datetime.fromisoformat(created.replace("Z", "+00:00")).strftime("%d/%m/%Y %H:%M")
+    except ValueError:
+        pass
+    meta = {"Fichier": analysis["filename"], "Analyse": f"n° {analysis['id']}", "Date": created,
+            "Modèle": analysis["model_label"], "Temps de calcul": f"{analysis['inference_ms']} ms"}
+    st.markdown('<div class="mv-meta">' + "".join(f"<span>{k}</span><span>{html.escape(str(v))}</span>"
+                                                  for k, v in meta.items()) + "</div>", unsafe_allow_html=True)
+
+
+def verdict_card(r, compact=False):
+    anomaly = r["verdict"] == "anomalie"
+    color = LEVELS["élevée"] if anomaly else "#34D399"
+    title = "Anomalie suspectée" if anomaly else "Aucune anomalie détectée"
+    size = "1.25rem" if compact else "1.6rem"
+    st.markdown(f'<div class="mv-kpi" style="border-color:{color}66"><div class="v" style="color:{color}; font-size:{size}">'
+                f'{title}</div><div class="l">probabilité calibrée {r["probability"]:.0%} · seuil {r["threshold"]:.0%}</div></div>',
+                unsafe_allow_html=True)
+
+
+def show_classical(analysis, image_bytes=None):
+    r = analysis["results"]
+    left, right = st.columns([5, 7], gap="large")
+    with left:
+        with st.container(border=True):
+            tab_xray, tab_mask = st.tabs(["Radiographie", "Segmentation CLAHE + Otsu"])
+            with tab_xray:
+                if image_bytes:
+                    st.image(image_bytes, width="stretch")
+            with tab_mask:
+                try:
+                    st.image(_mask(st.session_state.get("token"), analysis["id"]), width="stretch")
+                except api.ApiError as e:
+                    st.info(str(e))
+                st.markdown('<div class="mv-note">Image après égalisation adaptative (CLAHE) ; en bleu, la zone '
+                            'pulmonaire segmentée par seuillage d\'Otsu, où sont calculées les caractéristiques.</div>',
+                            unsafe_allow_html=True)
+            meta_block(analysis)
+    with right:
+        with st.container(border=True):
+            st.markdown('<div class="mv-section">Verdict de l\'approche classique</div>', unsafe_allow_html=True)
+            verdict_card(r)
+            if r.get("segmentation_failed"):
+                st.warning("La segmentation d'Otsu a échoué : les caractéristiques ont été calculées sur une zone centrale.")
+            v = r.get("validation", {})
+            st.markdown(f'<div class="mv-note">Chaîne : CLAHE → segmentation d\'Otsu → 50 caractéristiques de forme, '
+                        f'd\'intensité et de texture (GLCM, LBP) → {html.escape(analysis["model_label"])}. '
+                        f'Sur la validation : AUC {v.get("auc_val", 0):.3f}, sensibilité {v.get("sensibilite", 0):.0%}, '
+                        f'spécificité {v.get("specificite", 0):.0%}. Cette approche indique s\'il y a une anomalie, '
+                        'pas de quelle pathologie il s\'agit.</div>', unsafe_allow_html=True)
+        with st.container(border=True):
+            st.markdown('<div class="mv-section">Caractéristiques mesurées dans les poumons</div>', unsafe_allow_html=True)
+            rows = []
+            for key, value in r.get("features", {}).items():
+                ref = r["reference"].get(key, {})
+                closer = "pathologique" if abs(value - ref.get("pathologique", value)) < abs(value - ref.get("sain", value)) else "sain"
+                rows.append({"Caractéristique": FEATURE_NAMES.get(key, key), "Cette radio": round(value, 3),
+                             "Médiane radios saines": round(ref.get("sain", float("nan")), 3),
+                             "Médiane radios pathologiques": round(ref.get("pathologique", float("nan")), 3),
+                             "Plus proche de": closer})
+            st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+    st.markdown(f'<div class="mv-note">⚕️ {DISCLAIMER}</div>', unsafe_allow_html=True)
+
+
 def show_results(analysis, image_bytes=None):
+    if analysis.get("mode") == "classique":
+        show_classical(analysis, image_bytes)
+        return
     df = predictions_frame(analysis["results"])
     left, right = st.columns([5, 7], gap="large")
     with left:
         with st.container(border=True):
-            if image_bytes:
-                st.image(image_bytes, width="stretch")
-            created = analysis["created_at"]
-            try:
-                created = datetime.fromisoformat(created.replace("Z", "+00:00")).strftime("%d/%m/%Y %H:%M")
-            except ValueError:
-                pass
-            meta = {"Fichier": analysis["filename"], "Analyse": f"n° {analysis['id']}", "Date": created,
-                    "Modèle": analysis["model_label"], "Temps de calcul": f"{analysis['inference_ms']} ms"}
-            st.markdown('<div class="mv-meta">' + "".join(f"<span>{k}</span><span>{html.escape(str(v))}</span>"
-                                                          for k, v in meta.items()) + "</div>", unsafe_allow_html=True)
+            tab_xray, tab_cam = st.tabs(["Radiographie", "Carte Grad-CAM"])
+            with tab_xray:
+                if image_bytes:
+                    st.image(image_bytes, width="stretch")
+            with tab_cam:
+                gradcam_view(analysis, df)
+            meta_block(analysis)
     with right:
         with st.container(border=True):
             st.markdown('<div class="mv-section">Synthèse</div>', unsafe_allow_html=True)
@@ -184,3 +286,43 @@ def show_results(analysis, image_bytes=None):
             table[col] = table[col].map(lambda v: f"{v:.1%}")
         st.dataframe(table, hide_index=True, width="stretch")
     st.markdown(f'<div class="mv-note">⚕️ {DISCLAIMER}</div>', unsafe_allow_html=True)
+
+
+FEEDBACK_LABELS = {"valide": "Résultat validé", "corrige": "Résultat corrigé"}
+
+
+def suspected(analysis):
+    df = predictions_frame(analysis["results"])
+    return df[df["Suspicion"].isin(["élevée", "à surveiller"])]["label"].tolist()
+
+
+def feedback_form(analysis):
+    st.write("")
+    with st.container(border=True):
+        st.markdown('<div class="mv-section">Avis du médecin</div>', unsafe_allow_html=True)
+        current = analysis.get("feedback_status")
+        if current:
+            labels = ", ".join(fr(l) for l in analysis.get("feedback_labels") or []) or "aucune pathologie"
+            when = analysis.get("feedback_at", "")[:16].replace("T", " ")
+            st.markdown(f'<div class="mv-pills"><span class="mv-pill" style="color:#34D399; border-color:#34D39955; '
+                        f'background:#34D39914">{FEEDBACK_LABELS[current]} · {when}</span></div>', unsafe_allow_html=True)
+            st.markdown(f"**Pathologies retenues** : {html.escape(labels)}")
+            if analysis.get("feedback_comment"):
+                st.markdown(f"**Commentaire** : {html.escape(analysis['feedback_comment'])}")
+            if not st.toggle("Modifier mon avis", key=f"edit_fb_{analysis['id']}"):
+                return analysis
+        with st.form(f"feedback_{analysis['id']}", border=False):
+            choice = st.radio("Votre avis sur ce résultat", ["valide", "corrige"], format_func=FEEDBACK_LABELS.get,
+                              index=0 if current != "corrige" else 1, horizontal=True)
+            default = analysis.get("feedback_labels") if current else suspected(analysis)
+            labels = st.multiselect("Pathologies réellement présentes selon vous", list(LABELS_FR), default=default,
+                                    format_func=fr, placeholder="Aucune (radio normale)")
+            comment = st.text_area("Commentaire (facultatif)", value=analysis.get("feedback_comment") or "", max_chars=2000)
+            if st.form_submit_button("Enregistrer mon avis", type="primary", icon=":material/check:"):
+                try:
+                    updated = api.send_feedback(analysis["id"], choice, labels, comment)
+                    st.toast("Avis enregistré", icon="✅")
+                    return updated
+                except api.ApiError as e:
+                    handle_api_error(e)
+    return analysis

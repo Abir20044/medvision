@@ -53,14 +53,16 @@ if "token" not in st.session_state:
     login_page()
     st.stop()
 
+pages = [st.Page("views/analyse.py", title="Analyse", icon=":material/radiology:", default=True),
+         st.Page("views/comparaison.py", title="Comparaison", icon=":material/compare:"),
+         st.Page("views/historique.py", title="Historique", icon=":material/history:")]
+navigation = st.navigation(pages, position="hidden")
+
 with st.sidebar:
     ui.brand()
     ui.user_card(st.session_state["user"])
-
-pages = [st.Page("views/analyse.py", title="Analyse", icon=":material/radiology:", default=True)]
-navigation = st.navigation(pages)
-
-with st.sidebar:
+    for page in pages:
+        st.page_link(page)
     st.divider()
     if st.button("Se déconnecter", icon=":material/logout:", width="stretch"):
         ui.logout("Vous êtes déconnecté.")

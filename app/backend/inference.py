@@ -15,7 +15,9 @@ if str(ROOT_DIR) not in sys.path:
 from src.data import LABELS
 from src.evaluation import parse_run
 from src.models import create_model
-from src.xai import prepare_input
+from src.xai import GradCAM, cam_to_image, overlay_cam, prepare_input, target_layer_for
+
+from .classical import classical_models
 
 IMAGE_SIZE = 256
 RUN_LABELS = {
@@ -45,6 +47,8 @@ def load_xray(data):
 
 
 class DeepModel:
+    mode = "deep"
+
     def __init__(self, run):
         self.run = run
         self.dir = MODELS_DIR / run
@@ -61,6 +65,7 @@ class DeepModel:
         self.thresholds_from_validation = path.exists()
         self._model = None
         self._lock = threading.Lock()
+        self._cam_lock = threading.Lock()
 
     @property
     def model(self):
@@ -84,7 +89,7 @@ class DeepModel:
                    "positives": [r["label"] for r in ranking if r["positive"]],
                    "thresholds_from_validation": self.thresholds_from_validation,
                    "calibrated": bool(self.calibration)}
-        return results, int((time.perf_counter() - t0) * 1000)
+        return results, int((time.perf_counter() - t0) * 1000), {}
 
     def _describe(self, label, raw):
         cal = self.calibration.get(label)
@@ -95,6 +100,17 @@ class DeepModel:
         return {"label": label, "probability": p, "raw_probability": raw, "prevalence": self.prevalence.get(label),
                 "threshold": t_dep, "threshold_confirmation": t_conf,
                 "level": level, "positive": p >= t_dep, "stats": {m: self.stats[m][label] for m in self.stats}}
+
+    def gradcam(self, img, label):
+        with self._cam_lock:
+            tool = GradCAM(self.model, target_layer_for(self.model_name, self.model))
+            try:
+                cam, _ = tool(prepare_input(img), LABELS.index(label))
+            finally:
+                tool.remove()
+        cam = cam_to_image(cam, IMAGE_SIZE)
+        py, px = np.unravel_index(int(np.argmax(cam)), cam.shape)
+        return overlay_cam(img, cam), (int(px), int(py))
 
     def info(self):
         return {"run": self.run, "label": self.label, "family": self.family, "default": self.run == DEFAULT_MODEL,
@@ -112,7 +128,9 @@ def available_models():
                 _registry[run] = DeepModel(run)
             except ValueError:
                 continue
-    return {run: _registry[run] for run in runs if run in _registry}
+    models = {run: _registry[run] for run in runs if run in _registry}
+    models.update(classical_models())
+    return models
 
 
 def get_model(run=None):
