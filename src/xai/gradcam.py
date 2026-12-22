@@ -8,17 +8,34 @@ from ..data import build_transforms
 BBOX_LABEL_MAP = {"Infiltrate": "Infiltration"}
 
 
+def _vit_reshape(t):
+    tokens = t[:, 1:, :]
+    side = int(round(tokens.shape[1] ** 0.5))
+    return tokens.reshape(t.shape[0], side, side, t.shape[2]).permute(0, 3, 1, 2)
+
+
+def _nhwc_reshape(t):
+    return t.permute(0, 3, 1, 2)
+
+
 def target_layer_for(model_name, model):
     if model_name.startswith("densenet"):
-        return model.features
+        return model.features, None
     if model_name.startswith("resnet"):
-        return model.layer4
+        return model.layer4, None
+    if model_name.startswith("vit"):
+        return model.blocks[-1].norm1, _vit_reshape
+    if model_name.startswith("swin"):
+        return model.layers[-1].blocks[-1].norm1, _nhwc_reshape
     raise ValueError(f"Grad-CAM non défini pour {model_name}")
 
 
 class GradCAM:
-    def __init__(self, model, target_layer):
+    def __init__(self, model, target_layer, reshape=None):
+        if isinstance(target_layer, tuple):
+            target_layer, reshape = target_layer
         self.model = model.eval()
+        self.reshape = reshape
         self.activations = None
         self.gradients = None
         self.handle = target_layer.register_forward_hook(self._hook)
@@ -33,8 +50,11 @@ class GradCAM:
             x = x.clone().requires_grad_(True)
             logits = self.model(x)
             logits[0, class_idx].backward()
-        weights = self.gradients.mean(dim=(2, 3), keepdim=True)
-        cam = F.relu((weights * self.activations).sum(dim=1, keepdim=True))
+        acts, grads = self.activations, self.gradients
+        if self.reshape is not None:
+            acts, grads = self.reshape(acts), self.reshape(grads)
+        weights = grads.mean(dim=(2, 3), keepdim=True)
+        cam = F.relu((weights * acts).sum(dim=1, keepdim=True))
         cam = F.interpolate(cam, size=x.shape[-2:], mode="bilinear", align_corners=False)[0, 0]
         cam = cam - cam.min()
         cam = cam / cam.max() if cam.max() > 0 else cam
