@@ -1,0 +1,23 @@
+[server]
+port = 8600
+headless = true
+
+[browser]
+gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"
+
+[theme]
+base = "dark"
+primaryColor = "#38BDF8"
+backgroundColor = "#0B1220"
+secondaryBackgroundColor = "#111B2E"
+textColor = "#E2E8F0"
+borderColor = "#1E2A44"
+baseRadius = "10px"
+showWidgetBorder = true
+
+[theme.sidebar]
+backgroundColor = "#0E1729"
+secondaryBackgroundColor = "#16223A"

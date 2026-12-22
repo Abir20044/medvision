@@ -10,3 +10,5 @@ runs/
 wandb/
 kaggle.json
 .env
+/app/data/
+/models/
